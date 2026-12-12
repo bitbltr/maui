@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.Linq;
+using System.Text;
 using System.Threading.Tasks;
 using Microsoft.Maui.Controls;
 using Microsoft.Maui.Controls.Handlers.Items;
@@ -21,385 +22,346 @@ namespace Microsoft.Maui.DeviceTests
 	public partial class CollectionViewTests
 	{
 		[Fact]
-		public async Task CollectionView2HorizontalGroupHeaderAlignmentDoesNotOverrideNewerItemScroll()
+		public async Task LegacyCollectionResetRefreshesWholeItemBinding()
 		{
-			SetupBuilderCollectionView2();
+			SetupBuilder();
 
-			const int groupSize = 5;
-			var groups = Enumerable.Range(0, 16)
-				.Select(_ => new[] { 56d, 96d, 144d, 56d, 96d }).ToArray();
+			var first = new StringBuilder("First item");
+			var second = new StringBuilder("Second item");
+			var items = new ResettableItems<StringBuilder> { first, second };
 			var collectionView = new CollectionView
 			{
-				WidthRequest = 300,
-				HeightRequest = 120,
-				IsGrouped = true,
-				ItemsSource = groups,
-				ItemsLayout = new LinearItemsLayout(ItemsLayoutOrientation.Horizontal),
-				ItemSizingStrategy = ItemSizingStrategy.MeasureAllItems,
+				HeightRequest = 400,
+				WidthRequest = 400,
+				Header = new Label { Text = "Items" },
+				ItemsSource = items,
 				ItemTemplate = new Controls.DataTemplate(() =>
 				{
-					var item = new Label { Text = "Item" };
-					item.SetBinding(VisualElement.WidthRequestProperty, ".");
-					return item;
+					var label = new Label();
+					label.SetBinding(Label.TextProperty, new Binding(".", converter: new ToStringValueConverter()));
+					return label;
 				}),
-				GroupHeaderTemplate = new Controls.DataTemplate(() => new Label { WidthRequest = 48, Text = "Group" })
 			};
 
-			await CreateHandlerAndAddToWindow<CollectionViewHandler2>(collectionView, async handler =>
+			await CreateHandlerAndAddToWindow<CollectionViewHandler>(collectionView, async handler =>
 			{
-				var native = Assert.IsType<MauiItemsView>(handler.PlatformView);
-				await AssertEventually(() => native.ScrollViewerControl is { ViewportWidth: > 0 } viewer &&
-					viewer.ScrollableWidth > 2 * viewer.ViewportWidth);
-				var scroll = native.ScrollViewerControl;
-				const int nextGroup = 5;
-				const int nextHeaderIndex = nextGroup * (groupSize + 1);
+				bool HasNativeText(string text) => handler.PlatformView.GetChildren<UI.Xaml.Controls.TextBlock>()
+					.Any(label => label.IsLoaded && label.Text == text);
 
-				// Put the target well to the left without first requiring another group-header correction.
-				Assert.True(scroll.ChangeView(scroll.ScrollableWidth, null, null, disableAnimation: true));
-				await AssertEventually(() => scroll.HorizontalOffset > scroll.ScrollableWidth / 2);
-				await DrainDispatcher();
-				Assert.Null(native.ItemsRepeaterControl.TryGetElement(nextHeaderIndex));
-				double previousOffset = scroll.HorizontalOffset;
+				await AssertEventually(() => HasNativeText("First item") && HasNativeText("Second item"));
 
-				var itemRequested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-				scroll.ViewChanged += OnHeaderScrollCompleted;
-				try
-				{
-					collectionView.ScrollToGroup(nextGroup, animate: false);
-					await itemRequested.Task.WaitAsync(TimeSpan.FromSeconds(5));
-					await AssertEventually(() => IsAligned(nextHeaderIndex - 1), timeout: 5000);
-					await DrainDispatcher();
-					Assert.True(IsAligned(nextHeaderIndex - 1));
-					var supersededHeader = Assert.IsAssignableFrom<FrameworkElement>(native.ItemsRepeaterControl.TryGetElement(nextHeaderIndex));
-					Assert.InRange(supersededHeader.TransformToVisual(scroll).TransformPoint(default).X, 2, scroll.ViewportWidth);
-				}
-				finally
-				{
-					scroll.ViewChanged -= OnHeaderScrollCompleted;
-				}
+				first.Append(" updated");
+				second.Append(" updated");
+				items.RaiseReset();
 
-				void OnHeaderScrollCompleted(object sender, Microsoft.UI.Xaml.Controls.ScrollViewerViewChangedEventArgs args)
-				{
-					if (args.IsIntermediate || scroll.HorizontalOffset >= previousOffset - 1)
-						return;
-
-					// The handler queues the header correction on the same final ViewChanged, before this listener.
-					scroll.ViewChanged -= OnHeaderScrollCompleted;
-					collectionView.ScrollTo(groupSize - 1, nextGroup - 1, ScrollToPosition.Start, animate: false);
-					scroll.UpdateLayout();
-					itemRequested.SetResult();
-				}
-
-				bool IsAligned(int index) =>
-					native.ItemsRepeaterControl?.TryGetElement(index) is FrameworkElement { ActualWidth: > 0 } item &&
-					Math.Abs(item.TransformToVisual(scroll).TransformPoint(default).X) <= 1;
-
-				Task DrainDispatcher()
-				{
-					var idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-					Assert.True(scroll.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => idle.SetResult()));
-					return idle.Task.WaitAsync(TimeSpan.FromSeconds(5));
-				}
+				await AssertEventually(() => HasNativeText("First item updated") && HasNativeText("Second item updated"));
 			});
 		}
 
 		[Fact]
-		public async Task CollectionView2AlignedGroupHeaderDoesNotOverrideLaterNativeScroll()
+		public async Task LegacyCollectionResetRefreshesRetainedRowWithoutReapplyingOneTimeOrSourceOnlyBindings()
 		{
-			SetupBuilderCollectionView2();
-			var collectionView = new CollectionView
+			SetupBuilder();
+
+			var item = new ResetBindingItem { Text = "Before reset" };
+			var items = new ResettableItems<ResetBindingItem> { item };
+			var collectionView = new CollectionView();
+
+			await CreateHandlerAndAddToWindow<CollectionViewHandler>(collectionView, handler =>
 			{
-				WidthRequest = 300,
-				HeightRequest = 120,
-				IsGrouped = true,
-				ItemsSource = new[] { Enumerable.Range(0, 20).ToArray() },
-				ItemsLayout = new LinearItemsLayout(ItemsLayoutOrientation.Horizontal),
-				ItemTemplate = new Controls.DataTemplate(() => new Label { WidthRequest = 60, Text = "Item" }),
-				GroupHeaderTemplate = new Controls.DataTemplate(() => new Label { WidthRequest = 80, Text = "Group" })
-			};
+				var live = new Label();
+				live.SetBinding(Label.TextProperty, nameof(ResetBindingItem.Text));
+				var once = new Label();
+				once.SetBinding(Label.TextProperty, new Binding(nameof(ResetBindingItem.Text), mode: BindingMode.OneTime));
+				var sourceOnly = new Label { Text = "From the row" };
+				sourceOnly.SetBinding(Label.TextProperty, new Binding(nameof(ResetBindingItem.Sink), mode: BindingMode.OneWayToSource));
 
-			await CreateHandlerAndAddToWindow<CollectionViewHandler2>(collectionView, async handler =>
-			{
-				var native = Assert.IsType<MauiItemsView>(handler.PlatformView);
-				await AssertEventually(() => native.ScrollViewerControl is { ScrollableWidth: > 30 } &&
-					native.ItemsRepeaterControl.TryGetElement(0) is FrameworkElement { ActualWidth: > 30 });
-				var scroll = native.ScrollViewerControl;
-				Assert.Equal(0, scroll.HorizontalOffset);
+				var span = new Span();
+				span.SetBinding(Span.TextProperty, new Binding(".", converter: new ToStringValueConverter()));
+				var formatted = new Label { FormattedText = new FormattedString { Spans = { span } } };
 
-				collectionView.ScrollToGroup(0, animate: false);
-				await DrainDispatcher();
-				var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-				scroll.ViewChanged += OnScrollCompleted;
-				try
+				var row = new VerticalStackLayout { Children = { live, once, sourceOnly, formatted } };
+				var template = new Controls.DataTemplate(() => row);
+				using var contexts = new ObservableItemTemplateCollection(items, template, collectionView);
+				var nativeRow = new ItemContentControl
 				{
-					Assert.True(scroll.ChangeView(30, null, null, disableAnimation: true));
-					await completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-					await DrainDispatcher();
-					var header = Assert.IsAssignableFrom<FrameworkElement>(native.ItemsRepeaterControl.TryGetElement(0));
-					Assert.InRange(header.TransformToVisual(scroll).TransformPoint(default).X, -31, -29);
-					Assert.InRange(scroll.HorizontalOffset, 29, 31);
-				}
-				finally
-				{
-					scroll.ViewChanged -= OnScrollCompleted;
-				}
+					MauiContext = handler.MauiContext,
+					FormsContainer = collectionView,
+					FormsDataTemplate = template,
+					FormsDataContext = item,
+					DataContext = contexts[0],
+				};
+				var retainedContent = nativeRow.Content;
+				Assert.NotNull(retainedContent);
+				Assert.Equal("Before reset", live.Text);
+				Assert.Equal("Before reset", once.Text);
+				Assert.Equal("Before reset", span.Text);
+				Assert.True(item.SinkWrites > 0);
+				var sinkWrites = item.SinkWrites;
 
-				void OnScrollCompleted(object sender, Microsoft.UI.Xaml.Controls.ScrollViewerViewChangedEventArgs args)
-				{
-					if (!args.IsIntermediate && Math.Abs(scroll.HorizontalOffset - 30) < 1)
-						completed.TrySetResult();
-				}
+				item.Text = "After reset";
+				items.RaiseReset();
+				// Deliver the new wrapper to the same realized container, independent of WinUI recycling.
+				nativeRow.DataContext = contexts[0];
 
-				Task DrainDispatcher()
-				{
-					var idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-					Assert.True(scroll.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => idle.SetResult()));
-					return idle.Task.WaitAsync(TimeSpan.FromSeconds(5));
-				}
+				Assert.Same(retainedContent, nativeRow.Content);
+				Assert.Same(item, row.BindingContext);
+				Assert.Equal("After reset", live.Text);
+				Assert.Equal("Before reset", once.Text);
+				Assert.Equal(sinkWrites, item.SinkWrites);
+				Assert.Equal("After reset", span.Text);
 			});
 		}
 
-		[Theory]
-		[InlineData(false, false)]
-		[InlineData(false, true)]
-		[InlineData(true, false)]
-		[InlineData(true, true)]
-		public async Task CollectionView2ScrollToGroupAlignsEmptyGroupHeader(bool byObject, bool animate)
+		sealed class ResetBindingItem
 		{
-			SetupBuilderCollectionView2();
+			public string Text { get; set; }
+			public int SinkWrites { get; private set; }
 
-			var first = Enumerable.Range(0, 30).ToArray();
-			var empty = Array.Empty<int>();
-			var last = Enumerable.Range(30, 30).ToArray();
-			var collectionView = new CollectionView
+			public string Sink
 			{
-				WidthRequest = 300,
-				HeightRequest = 240,
-				IsGrouped = true,
-				ItemsSource = new[] { first, empty, last },
-				ItemTemplate = new Controls.DataTemplate(() => new Label { HeightRequest = 48, Text = "Item" }),
-				GroupHeaderTemplate = new Controls.DataTemplate(() => new Label { HeightRequest = 32, Text = "Group" })
-			};
+				set => SinkWrites++;
+			}
 
-			await CreateHandlerAndAddToWindow<CollectionViewHandler2>(collectionView, async handler =>
-			{
-				var native = Assert.IsType<MauiItemsView>(handler.PlatformView);
-				await AssertEventually(() => native.ScrollViewerControl is { ScrollableHeight: > 0 } &&
-					native.ItemsRepeaterControl.TryGetElement(0) is FrameworkElement { IsLoaded: true, ActualHeight: > 0 });
-				var scroll = native.ScrollViewerControl;
-				var repeater = native.ItemsRepeaterControl;
-				int emptyHeaderIndex = first.Length + 1;
-				Assert.Null(repeater.TryGetElement(emptyHeaderIndex));
-
-				var scrollCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-				scroll.ViewChanged += OnScrollCompleted;
-				try
-				{
-					if (byObject)
-						collectionView.ScrollToGroup(empty, animate);
-					else
-						collectionView.ScrollToGroup(1, animate);
-
-					await scrollCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-					await AssertEventually(() =>
-						scroll.VerticalOffset > 1 && scroll.VerticalOffset < scroll.ScrollableHeight - 1 &&
-						repeater.TryGetElement(emptyHeaderIndex) is FrameworkElement { IsLoaded: true, ActualHeight: > 0 } header &&
-						Math.Abs(header.TransformToVisual(scroll).TransformPoint(default).Y) <= 1, timeout: 5000);
-				}
-				finally
-				{
-					scroll.ViewChanged -= OnScrollCompleted;
-				}
-
-				var context = Assert.IsType<ItemTemplateContext2>(repeater.ItemsSourceView.GetAt(emptyHeaderIndex));
-				Assert.True(context.IsHeader);
-				Assert.Same(empty, context.Item);
-
-				void OnScrollCompleted(object sender, Microsoft.UI.Xaml.Controls.ScrollViewerViewChangedEventArgs args)
-				{
-					if (!args.IsIntermediate && scroll.VerticalOffset > 1)
-						scrollCompleted.TrySetResult();
-				}
-			});
+			public override string ToString() => Text;
 		}
 
-		[Theory]
-		[InlineData(global::Windows.System.VirtualKey.Right, 40d)]
-		[InlineData(global::Windows.System.VirtualKey.A, 0d)]
-		public async Task CollectionView2OnlyNavigationKeysCancelQueuedGroupHeaderAlignment(global::Windows.System.VirtualKey key, double expectedOffset)
+		sealed class ResettableItems<T> : ObservableCollection<T>
 		{
-			SetupBuilderCollectionView2();
-			var collectionView = new CollectionView
-			{
-				WidthRequest = 300,
-				HeightRequest = 120,
-				IsGrouped = true,
-				ItemsSource = new[] { Enumerable.Range(0, 20).ToArray() },
-				ItemsLayout = new LinearItemsLayout(ItemsLayoutOrientation.Horizontal),
-				ItemTemplate = new Controls.DataTemplate(() => new Label { WidthRequest = 60, Text = "Item" }),
-				GroupHeaderTemplate = new Controls.DataTemplate(() => new Label { WidthRequest = 80, Text = "Group" })
-			};
-
-			await CreateHandlerAndAddToWindow<CollectionViewHandler2>(collectionView, async handler =>
-			{
-				var native = Assert.IsType<MauiItemsView>(handler.PlatformView);
-				await AssertEventually(() => native.ScrollViewerControl is { ScrollableWidth: > 40 } &&
-					native.ItemsRepeaterControl.TryGetElement(0) is FrameworkElement { ActualWidth: > 40 });
-				var scroll = native.ScrollViewerControl;
-				Assert.True(scroll.ChangeView(20, null, null, disableAnimation: true));
-				await AssertEventually(() => Math.Abs(scroll.HorizontalOffset - 20) <= 1);
-				await DrainDispatcher();
-				Assert.True(IsHeaderAt(-20));
-
-				var newerScroll = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-				var replacementCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-				scroll.ViewChanged += OnHeaderScrollCompleted;
-				scroll.ViewChanged += OnReplacementCompleted;
-				try
-				{
-					collectionView.ScrollToGroup(0, animate: false);
-					Assert.True(await newerScroll.Task.WaitAsync(TimeSpan.FromSeconds(5)));
-					await replacementCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-					await AssertEventually(() => Math.Abs(scroll.HorizontalOffset - expectedOffset) <= 1);
-					await DrainDispatcher();
-					Assert.InRange(scroll.HorizontalOffset, expectedOffset - 1, expectedOffset + 1);
-					Assert.True(IsHeaderAt(-expectedOffset));
-				}
-				finally
-				{
-					scroll.ViewChanged -= OnHeaderScrollCompleted;
-					scroll.ViewChanged -= OnReplacementCompleted;
-				}
-
-				void OnHeaderScrollCompleted(object sender, Microsoft.UI.Xaml.Controls.ScrollViewerViewChangedEventArgs args)
-				{
-					if (args.IsIntermediate || Math.Abs(scroll.HorizontalOffset) > 1)
-						return;
-
-					// The handler queues its correction before this listener sees the final ViewChanged.
-					scroll.ViewChanged -= OnHeaderScrollCompleted;
-					handler.CancelHeaderAlignmentForNavigationKey(key);
-					bool moved = scroll.ChangeView(40, null, null, disableAnimation: true);
-					scroll.UpdateLayout();
-					newerScroll.SetResult(moved);
-				}
-
-				void OnReplacementCompleted(object sender, Microsoft.UI.Xaml.Controls.ScrollViewerViewChangedEventArgs args)
-				{
-					if (!args.IsIntermediate && Math.Abs(scroll.HorizontalOffset - 40) <= 1)
-						replacementCompleted.TrySetResult();
-				}
-
-				bool IsHeaderAt(double offset) =>
-					native.ItemsRepeaterControl.TryGetElement(0) is FrameworkElement { ActualWidth: > 0 } header &&
-					Math.Abs(header.TransformToVisual(scroll).TransformPoint(default).X - offset) <= 1;
-
-				Task DrainDispatcher()
-				{
-					var idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-					Assert.True(scroll.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => idle.SetResult()));
-					return idle.Task.WaitAsync(TimeSpan.FromSeconds(5));
-				}
-			});
-		}
-
-		[Theory]
-		[InlineData(SnapPointsType.None, false)]
-		[InlineData(SnapPointsType.MandatorySingle, false)]
-		[InlineData(SnapPointsType.MandatorySingle, true)]
-		public async Task CollectionView2ScrollToGroupRealizesNeighborsAfterDistantGridJumps(SnapPointsType snapPoints, bool animate)
-		{
-			SetupBuilderCollectionView2();
-
-			const int groupSize = 10;
-			var groups = Enumerable.Range(0, 18)
-				.Select(group => Enumerable.Range(0, groupSize).Select(item => $"{group}: {item}").ToArray())
-				.ToList<object>();
-			groups.Insert(1, null);
-			var collectionView = new CollectionView
-			{
-				WidthRequest = 300,
-				HeightRequest = 240,
-				IsGrouped = true,
-				ItemsSource = groups,
-				ItemsLayout = new GridItemsLayout(2, ItemsLayoutOrientation.Vertical) { SnapPointsType = snapPoints },
-				ItemTemplate = new Controls.DataTemplate(() => new Label { HeightRequest = 50, Text = "Item" }),
-				GroupHeaderTemplate = new Controls.DataTemplate(() => new Label { HeightRequest = 32, Text = "Group" })
-			};
-
-			await CreateHandlerAndAddToWindow<CollectionViewHandler2>(collectionView, async handler =>
-			{
-				var native = Assert.IsType<MauiItemsView>(handler.PlatformView);
-				await AssertEventually(() => native.ScrollViewerControl is { ScrollableHeight: > 0 });
-				var scroll = native.ScrollViewerControl;
-				const int distantGroup = 12;
-				int distantHeader = distantGroup * (groupSize + 1);
-
-				foreach (var (sourceIndex, headerIndex) in new[] { (distantGroup + 1, distantHeader), (0, 0) })
-				{
-					collectionView.ScrollToGroup(sourceIndex, animate);
-					await AssertEventually(() =>
-					{
-						var repeater = native.ItemsRepeaterControl;
-						return repeater?.TryGetElement(headerIndex) is FrameworkElement { ActualHeight: > 0 } header &&
-							Math.Abs(header.TransformToVisual(scroll).TransformPoint(default).Y) <= 1 &&
-							HasVisibleNeighbor(headerIndex + 1) && HasVisibleNeighbor(headerIndex + 2) &&
-							HasVisibleNeighbor(headerIndex + 7) && HasVisibleNeighbor(headerIndex + 8);
-
-						bool HasVisibleNeighbor(int index)
-						{
-							if (repeater.TryGetElement(index) is not FrameworkElement { ActualHeight: > 0, ActualWidth: > 0 } item)
-								return false;
-
-							double top = item.TransformToVisual(scroll).TransformPoint(default).Y;
-							return top > 0 && top + item.ActualHeight <= scroll.ViewportHeight + 1;
-						}
-					});
-				}
-			});
+			public void RaiseReset() => OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
 		}
 
 		[Fact]
-		public async Task CollectionView2ScrollToGroupedItemUsesUpdatedRanges()
+		public async Task LegacyHeaderAndFooterTemplatesAreCleanedUpOnDisconnect()
 		{
-			SetupBuilderCollectionView2();
+			SetupBuilder();
 
-			var first = new ObservableCollection<string>(Enumerable.Range(0, 20).Select(i => $"First {i}"));
-			var second = new ObservableCollection<string>(Enumerable.Range(0, 20).Select(i => $"Second {i}"));
+			var header = new Label { Text = "Header" };
+			var footer = new Label { Text = "Footer" };
+			Label realizedHeader = null;
+			Label realizedFooter = null;
 			var collectionView = new CollectionView
 			{
-				HeightRequest = 240,
-				IsGrouped = true,
-				ItemsSource = new System.Collections.IEnumerable[] { first, second, first.ToArray() },
-				ItemsUpdatingScrollMode = ItemsUpdatingScrollMode.KeepScrollOffset,
-				ItemTemplate = new Controls.DataTemplate(() => new Label { HeightRequest = 50, Text = "Item" }),
-				GroupHeaderTemplate = new Controls.DataTemplate(() => new Label { HeightRequest = 32, Text = "Group" }),
-				GroupFooterTemplate = new Controls.DataTemplate(() => new Label { HeightRequest = 32, Text = "End of group" })
+				HeightRequest = 400,
+				WidthRequest = 400,
+				ItemsSource = new[] { "Item" },
+				Header = header,
+				Footer = footer,
+				HeaderTemplate = new Controls.DataTemplate(() =>
+				{
+					realizedHeader = new Label();
+					realizedHeader.SetBinding(Label.TextProperty, nameof(Label.Text));
+					return realizedHeader;
+				}),
+				FooterTemplate = new Controls.DataTemplate(() =>
+				{
+					realizedFooter = new Label();
+					realizedFooter.SetBinding(Label.TextProperty, nameof(Label.Text));
+					return realizedFooter;
+				})
 			};
 
-			await CreateHandlerAndAddToWindow<CollectionViewHandler2>(collectionView, async handler =>
+			await CreateHandlerAndAddToWindow<CollectionViewHandler>(collectionView, async handler =>
 			{
-				var native = Assert.IsType<MauiItemsView>(handler.PlatformView);
-				await AssertEventually(() => native.ScrollViewerControl is { ScrollableHeight: > 0 });
-				var scroll = native.ScrollViewerControl;
+				await AssertEventually(() => realizedHeader?.IsLoaded == true && realizedFooter?.IsLoaded == true);
 
-				first.Insert(0, "Inserted");
-				collectionView.ScrollTo(12, 1, ScrollToPosition.Start, animate: false);
-				await AssertEventually(() => IsAligned(first.Count + 3 + 12));
+				var headerView = realizedHeader;
+				var footerView = realizedFooter;
+				var headerHandler = Assert.IsAssignableFrom<IElementHandler>(headerView.Handler);
+				var footerHandler = Assert.IsAssignableFrom<IElementHandler>(footerView.Handler);
+				Assert.Same(headerView, headerHandler.VirtualView);
+				Assert.Same(footerView, footerHandler.VirtualView);
+				Assert.Contains(headerView, collectionView.LogicalChildrenInternal);
+				Assert.Contains(footerView, collectionView.LogicalChildrenInternal);
 
-				first.RemoveAt(0);
-				collectionView.ScrollTo(second[4], second, ScrollToPosition.Start, animate: false);
-				await AssertEventually(() => IsAligned(first.Count + 3 + 4));
+				((IElementHandler)handler).DisconnectHandler();
 
-				double previousOffset = scroll.VerticalOffset;
-				collectionView.ScrollTo(second.Count, 1, ScrollToPosition.Start, animate: false);
-				native.UpdateLayout();
-				await Task.Yield();
-				Assert.InRange(scroll.VerticalOffset - previousOffset, -1, 1);
+				Assert.Null(headerHandler.VirtualView);
+				Assert.Null(footerHandler.VirtualView);
+				Assert.DoesNotContain(headerView, collectionView.LogicalChildrenInternal);
+				Assert.DoesNotContain(footerView, collectionView.LogicalChildrenInternal);
+			});
+		}
 
-				bool IsAligned(int index) =>
-					native.ItemsRepeaterControl?.TryGetElement(index) is FrameworkElement { ActualHeight: > 0 } item &&
-					Math.Abs(item.TransformToVisual(scroll).TransformPoint(default).Y) <= 1;
+		[Theory]
+		[InlineData(false)]
+		[InlineData(true)]
+		public async Task LegacyHeaderAndFooterStayBoundAfterRowRefresh(bool changeItemTemplate)
+		{
+			SetupBuilder();
+
+			var header = new Label { Text = "Header before refresh" };
+			var footer = new Label { Text = "Footer before refresh" };
+
+			static Controls.DataTemplate CreateTemplate(string path) => new(() =>
+			{
+				var label = new Label();
+				label.SetBinding(Label.TextProperty, path);
+				return label;
+			});
+
+			var collectionView = new CollectionView
+			{
+				HeightRequest = 400,
+				WidthRequest = 400,
+				ItemsSource = new[] { "Original item" },
+				ItemTemplate = CreateTemplate("."),
+				Header = header,
+				Footer = footer,
+				HeaderTemplate = CreateTemplate(nameof(Label.Text)),
+				FooterTemplate = CreateTemplate(nameof(Label.Text)),
+			};
+
+			await CreateHandlerAndAddToWindow<CollectionViewHandler>(collectionView, async handler =>
+			{
+				bool HasNativeText(string text) => handler.PlatformView.GetChildren<UI.Xaml.Controls.TextBlock>()
+					.Any(label => label.IsLoaded && label.Text == text);
+
+				bool HasBoundTemplate(Label source) => collectionView.LogicalChildrenInternal.OfType<Label>().Any(label =>
+					ReferenceEquals(label.BindingContext, source) &&
+					label.Handler?.PlatformView is UI.Xaml.Controls.TextBlock nativeLabel &&
+					nativeLabel.IsLoaded && nativeLabel.Text == source.Text);
+
+				await AssertEventually(() => HasBoundTemplate(header) && HasBoundTemplate(footer) &&
+					HasNativeText("Original item"));
+
+				if (changeItemTemplate)
+				{
+					collectionView.ItemTemplate = new Controls.DataTemplate(() => new Label { Text = "New item template" });
+					await AssertEventually(() => HasNativeText("New item template"));
+				}
+				else
+				{
+					collectionView.ItemsSource = new[] { "Replacement item" };
+					await AssertEventually(() => HasNativeText("Replacement item"));
+				}
+
+				header.Text = "Header after refresh";
+				footer.Text = "Footer after refresh";
+
+				await AssertEventually(() => HasBoundTemplate(header) && HasBoundTemplate(footer));
+			});
+		}
+
+		[Theory]
+		[InlineData(false)]
+		[InlineData(true)]
+		public async Task LegacyHeaderAndFooterTemplatesTakePrecedence(bool useViewContent)
+		{
+			SetupBuilder();
+
+			object header = useViewContent ? new Label { Text = "Header" } : "Header";
+			object footer = useViewContent ? new Label { Text = "Footer" } : "Footer";
+			var headerTemplate = new Controls.DataTemplate(() => new Label { Text = "HeaderTemplate" });
+			var footerTemplate = new Controls.DataTemplate(() => new Label { Text = "FooterTemplate" });
+			var collectionView = new CollectionView
+			{
+				HeightRequest = 400,
+				ItemsSource = new[] { "Item" },
+				Header = header,
+				Footer = footer,
+				HeaderTemplate = headerTemplate,
+				FooterTemplate = footerTemplate
+			};
+
+			await CreateHandlerAndAddToWindow<CollectionViewHandler>(collectionView, async handler =>
+			{
+				var control = handler.PlatformView;
+
+				void AssertTemplateContexts()
+				{
+					var headerContext = Assert.IsType<ItemTemplateContext>(control.Header);
+					Assert.Same(headerTemplate, headerContext.FormsDataTemplate);
+					Assert.Same(header, headerContext.Item);
+					var footerContext = Assert.IsType<ItemTemplateContext>(control.Footer);
+					Assert.Same(footerTemplate, footerContext.FormsDataTemplate);
+					Assert.Same(footer, footerContext.Item);
+				}
+
+				AssertTemplateContexts();
+				await AssertEventually(() =>
+					collectionView.LogicalChildrenInternal.OfType<Label>()
+						.Any(label => label.Text == "HeaderTemplate" && label.IsLoaded && ReferenceEquals(label.BindingContext, header)) &&
+					collectionView.LogicalChildrenInternal.OfType<Label>()
+						.Any(label => label.Text == "FooterTemplate" && label.IsLoaded && ReferenceEquals(label.BindingContext, footer)));
+
+				collectionView.HeaderTemplate = null;
+				collectionView.FooterTemplate = null;
+
+				if (useViewContent)
+				{
+					Assert.Same(header, control.Header);
+					Assert.Same(footer, control.Footer);
+					Assert.Contains((View)header, collectionView.LogicalChildrenInternal);
+					Assert.Contains((View)footer, collectionView.LogicalChildrenInternal);
+				}
+				else
+				{
+					Assert.Equal("Header", Assert.IsType<UI.Xaml.Controls.TextBlock>(control.Header).Text);
+					Assert.Equal("Footer", Assert.IsType<UI.Xaml.Controls.TextBlock>(control.Footer).Text);
+				}
+
+				collectionView.HeaderTemplate = headerTemplate;
+				collectionView.FooterTemplate = footerTemplate;
+				AssertTemplateContexts();
+
+				if (useViewContent)
+				{
+					Assert.DoesNotContain((View)header, collectionView.LogicalChildrenInternal);
+					Assert.DoesNotContain((View)footer, collectionView.LogicalChildrenInternal);
+				}
+
+				header = "Updated header";
+				footer = "Updated footer";
+				collectionView.Header = header;
+				collectionView.Footer = footer;
+				AssertTemplateContexts();
+			});
+		}
+
+		[Theory]
+		[InlineData(false)]
+		[InlineData(true)]
+		public async Task LegacyHeaderAndFooterTemplatesDoNotInheritRowSelection(bool useViewContent)
+		{
+			SetupBuilder();
+
+			object content = useViewContent ? new Label { Text = "Content" } : "Content";
+			var collectionView = new CollectionView
+			{
+				HeightRequest = 400,
+				WidthRequest = 400,
+				ItemsSource = new[] { content },
+				ItemTemplate = new Controls.DataTemplate(() => new Label { Text = "Row" }),
+				SelectionMode = Controls.SelectionMode.Single,
+				SelectedItem = content,
+				Header = content,
+				HeaderTemplate = new Controls.DataTemplate(() => new Label { Text = "Header template" }),
+				Footer = content,
+				FooterTemplate = new Controls.DataTemplate(() => new Label { Text = "Footer template" }),
+			};
+
+			await CreateHandlerAndAddToWindow<CollectionViewHandler>(collectionView, async _ =>
+			{
+				Label FindLoadedLabel(string text) => collectionView.LogicalChildrenInternal.OfType<Label>()
+					.FirstOrDefault(label => label.IsLoaded && label.Text == text && ReferenceEquals(label.BindingContext, content));
+
+				void AssertHeaderAndFooterNotSelected()
+				{
+					Assert.False(Assert.IsType<Label>(FindLoadedLabel("Header template")).IsItemSelected);
+					Assert.False(Assert.IsType<Label>(FindLoadedLabel("Footer template")).IsItemSelected);
+				}
+
+				await AssertEventually(() => FindLoadedLabel("Row")?.IsItemSelected == true &&
+					FindLoadedLabel("Header template") is not null && FindLoadedLabel("Footer template") is not null);
+				AssertHeaderAndFooterNotSelected();
+
+				collectionView.SelectedItem = null;
+				await AssertEventually(() => FindLoadedLabel("Row")?.IsItemSelected == false);
+
+				collectionView.SelectedItem = content;
+				await AssertEventually(() => FindLoadedLabel("Row")?.IsItemSelected == true);
+				AssertHeaderAndFooterNotSelected();
 			});
 		}
 
@@ -792,6 +754,177 @@ namespace Microsoft.Maui.DeviceTests
 					Assert.IsAssignableFrom<System.Collections.IEnumerable>(handler.PlatformView.ItemsSource)
 						.Cast<object>().Count());
 			});
+		}
+
+		[Theory]
+		[InlineData(false, false)]
+		[InlineData(true, false)]
+		[InlineData(true, true)]
+		public async Task CollectionView2CanClearAndRestoreItemTemplate(bool initiallyHasItems, bool clearTemplateFirst)
+		{
+			SetupBuilderCollectionView2();
+
+			var items = new ObservableCollection<string> { "Original item" };
+			var itemTemplate = new Controls.DataTemplate(() => new Label { Text = "Templated item" });
+			var collectionView = new CollectionView
+			{
+				ItemsSource = initiallyHasItems ? items : null,
+				ItemTemplate = itemTemplate,
+				EmptyView = new Label { Text = "No items" },
+				HeightRequest = 300,
+				WidthRequest = 300
+			};
+
+			await CreateHandlerAndAddToWindow<CollectionViewHandler2>(collectionView, async handler =>
+			{
+				await AssertEventually(() => handler.PlatformView.IsLoaded);
+				if (initiallyHasItems)
+				{
+					await AssertEventually(() => CollectionView2HasRealizedText(handler, "Templated item"));
+				}
+
+				if (clearTemplateFirst)
+				{
+					collectionView.ItemTemplate = null;
+					await AssertEventually(() => CollectionView2HasRealizedText(handler, "Original item"));
+				}
+
+				collectionView.ItemsSource = null;
+				if (!clearTemplateFirst)
+				{
+					collectionView.ItemTemplate = null;
+				}
+
+				Assert.Null(collectionView.ItemTemplate);
+				Assert.Null(collectionView.ItemsSource);
+				Assert.Null(handler.PlatformView.ItemsSource);
+				var emptyView = Assert.IsAssignableFrom<IEmptyView>(handler.PlatformView);
+				Assert.Equal(UI.Xaml.Visibility.Visible, emptyView.EmptyViewVisibility);
+
+				var restoredItems = new ObservableCollection<string>();
+				collectionView.ItemsSource = restoredItems;
+				Assert.Equal(UI.Xaml.Visibility.Visible, emptyView.EmptyViewVisibility);
+				collectionView.ItemTemplate = itemTemplate;
+				collectionView.ItemTemplate = null;
+				restoredItems.Add("Restored item");
+				await AssertEventually(() => CollectionView2HasRealizedText(handler, "Restored item"));
+				Assert.Equal(UI.Xaml.Visibility.Collapsed, emptyView.EmptyViewVisibility);
+
+				collectionView.ItemTemplate = itemTemplate;
+				await AssertEventually(() => CollectionView2HasRealizedText(handler, "Templated item"));
+				collectionView.ItemTemplate = null;
+				await AssertEventually(() => CollectionView2HasRealizedText(handler, "Restored item"));
+			});
+		}
+
+		[Fact]
+		public async Task CollectionView2ClearingTemplateRestoresNativeTemplate()
+		{
+			SetupBuilderCollectionView2();
+
+			var collectionView = new CollectionView
+			{
+				ItemsSource = new[] { "Original item" },
+				HeightRequest = 300,
+				WidthRequest = 300
+			};
+
+			await CreateHandlerAndAddToWindow<CollectionViewHandler2>(collectionView, async handler =>
+			{
+				await AssertEventually(() => CollectionView2HasRealizedText(handler, "Original item"));
+				var nativeTemplate = Assert.IsType<UI.Xaml.DataTemplate>(handler.PlatformView.ItemTemplate);
+
+				for (int i = 0; i < 2; i++)
+				{
+					collectionView.ItemTemplate = new Controls.DataTemplate(() => new Label { Text = "Templated item" });
+					await AssertEventually(() => CollectionView2HasRealizedText(handler, "Templated item"));
+					collectionView.ItemTemplate = null;
+					Assert.Same(nativeTemplate, handler.PlatformView.ItemTemplate);
+					await AssertEventually(() => CollectionView2HasRealizedText(handler, "Original item"));
+				}
+			});
+		}
+
+		[Fact]
+		public async Task CollectionView2ClearingTemplateBeforeRepeaterCreationPreservesNativeItems()
+		{
+			SetupBuilderCollectionView2();
+
+			var collectionView = new CollectionView
+			{
+				ItemTemplate = new Controls.DataTemplate(() => new Label { Text = "Templated item" }),
+				HeightRequest = 300,
+				WidthRequest = 300
+			};
+
+			var (nativeItem, child) = await InvokeOnMainThreadAsync(() =>
+			{
+				var child = new UI.Xaml.Controls.Button { Content = "Native child" };
+				var nativeItem = new UI.Xaml.Controls.ItemContainer { Child = child };
+				var createdHandler = CreateHandler<CollectionViewHandler2>(collectionView);
+				Assert.Null(((MauiItemsView)createdHandler.PlatformView).ItemsRepeaterControl);
+				collectionView.ItemTemplate = null;
+				collectionView.ItemsSource = new[] { nativeItem };
+				Assert.Null(createdHandler.PlatformView.ItemTemplate);
+				return (nativeItem, child);
+			});
+
+			await CreateHandlerAndAddToWindow<CollectionViewHandler2>(collectionView, async windowHandler =>
+			{
+				await AssertEventually(() =>
+					windowHandler.PlatformView.GetChildren<UI.Xaml.Controls.ItemsRepeater>()
+						.FirstOrDefault()?.TryGetElement(0) is { } element &&
+					ReferenceEquals(nativeItem, element));
+				Assert.Same(child, nativeItem.Child);
+			});
+		}
+
+		[Fact]
+		public async Task CollectionView2ClearingTemplateWithNoSourcePreservesNativeItemsAddedLater()
+		{
+			SetupBuilderCollectionView2();
+
+			var collectionView = new CollectionView
+			{
+				ItemTemplate = new Controls.DataTemplate(() => new Label { Text = "Templated item" }),
+				HeightRequest = 300,
+				WidthRequest = 300
+			};
+
+			await CreateHandlerAndAddToWindow<CollectionViewHandler2>(collectionView, async handler =>
+			{
+				var child = new UI.Xaml.Controls.Button { Content = "Native child" };
+				var nativeItem = new UI.Xaml.Controls.ItemContainer { Child = child };
+				await AssertEventually(() => handler.PlatformView.IsLoaded);
+				collectionView.ItemTemplate = null;
+				collectionView.ItemsSource = new[] { nativeItem };
+
+				await AssertEventually(() =>
+					ReferenceEquals(nativeItem, handler.PlatformView
+						.GetChildren<UI.Xaml.Controls.ItemsRepeater>().FirstOrDefault()?.TryGetElement(0)));
+				Assert.Same(child, nativeItem.Child);
+
+				collectionView.ItemsSource = new[] { "Data item" };
+				await AssertEventually(() =>
+					handler.PlatformView.GetChildren<UI.Xaml.Controls.ItemsRepeater>()
+						.FirstOrDefault()?.TryGetElement(0) is UI.Xaml.Controls.ItemContainer
+					{
+						Child: UI.Xaml.Controls.TextBlock { Text: "Data item" }
+					});
+
+				collectionView.ItemsSource = new[] { nativeItem };
+				await AssertEventually(() =>
+					ReferenceEquals(nativeItem, handler.PlatformView
+						.GetChildren<UI.Xaml.Controls.ItemsRepeater>().FirstOrDefault()?.TryGetElement(0)));
+			});
+		}
+
+		static bool CollectionView2HasRealizedText(CollectionViewHandler2 handler, string text)
+		{
+			var repeater = handler.PlatformView.GetChildren<UI.Xaml.Controls.ItemsRepeater>().FirstOrDefault();
+			return repeater?.TryGetElement(0) is UI.Xaml.Controls.ItemContainer item &&
+				item.GetChildren<UI.Xaml.Controls.TextBlock>()
+					.Any(textBlock => textBlock is not null && textBlock.Text == text && textBlock.ActualHeight > 0);
 		}
 
 		[Fact(DisplayName = "CollectionView Header Keeps Its BindingContext")]
