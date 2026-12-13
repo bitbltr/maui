@@ -18,7 +18,7 @@ param(
     [string] $Configuration = 'Release',
     [string] $TargetFramework = 'net12.0',
     [string] $XcodeVersion = '',
-    [int] $TestTimeoutMinutes = 75,
+    [int] $TestTimeoutMinutes = 15,
     [string] $RepoRoot = '',
     [string] $ResultsDirectory = $env:HELIX_WORKITEM_UPLOAD_ROOT
 )
