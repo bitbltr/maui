@@ -166,7 +166,7 @@ public class ShellTabbedPageFeatureTests : _GalleryUITest
 	}
 #endif
 
-#if TEST_FAILS_ON_WINDOWS && TEST_FAILS_ON_CATALYST // Issue Link: https://github.com/dotnet/maui/issues/32996, https://github.com/dotnet/maui/issues/33158
+#if TEST_FAILS_ON_CATALYST // Issue Link: https://github.com/dotnet/maui/issues/33158
 	[Test, Order(10)]
 	[ShardedTestCategory(UITestCategories.Shell, shard: 2)]
 	public void VerifyShell_TabBarIsEnabled()
@@ -312,20 +312,44 @@ public class ShellTabbedPageFeatureTests : _GalleryUITest
 	}
 #endif
 
-#if TEST_FAILS_ON_ANDROID && TEST_FAILS_ON_IOS && TEST_FAILS_ON_WINDOWS && TEST_FAILS_ON_CATALYST //Issue Link:  https://github.com/dotnet/maui/issues/32994
+#if TEST_FAILS_ON_ANDROID && TEST_FAILS_ON_IOS && TEST_FAILS_ON_CATALYST //Issue Link:  https://github.com/dotnet/maui/issues/32994
 	[Test, Order(18)]
 	[ShardedTestCategory(UITestCategories.Shell, shard: 2)]
 	public void VerifyShell_TabBarIsVisible()
 	{
 		App.WaitForElement(Options);
 		App.Tap(Options);
+		App.WaitForElement("TabBarIsVisibleFalse");
+		App.Tap("TabBarIsVisibleFalse");
+		App.WaitForElement(Apply);
+		App.Tap(Apply);
+		App.WaitForElement("Tab3");
+		App.Tap("Tab3");
+		App.WaitForElement("Tab3Label");
+		App.WaitForNoElement(() => FindDisplayedTab("Tab1") ?? FindDisplayedTab("Tab3"),
+			"The tab bar should be hidden while Tab3 content is displayed.");
+
+		App.WaitForElement("GoToTab1Button");
+		App.Tap("GoToTab1Button");
+		App.WaitForElement(Options);
+		App.Tap(Options);
+		// Options opens with True already selected, so select False before restoring True.
+		App.WaitForElement("TabBarIsVisibleFalse");
+		App.Tap("TabBarIsVisibleFalse");
 		App.WaitForElement("TabBarIsVisibleTrue");
 		App.Tap("TabBarIsVisibleTrue");
 		App.WaitForElement(Apply);
 		App.Tap(Apply);
 		App.WaitForElement("Tab3");
 		App.Tap("Tab3");
+		App.WaitForElement("Tab3Label");
+		App.WaitForElement(() => FindDisplayedTab("Tab1"), "The Tab1 tab should be visible again.");
+		App.WaitForElement(() => FindDisplayedTab("Tab3"), "The Tab3 tab should be visible again.");
 		VerifyScreenshot();
+
+		// Windows can clear tab automation IDs independently of their rendered visibility.
+		IUIElement? FindDisplayedTab(string name) =>
+			App.FindElements(AppiumQuery.ByName(name)).FirstOrDefault(tab => tab.IsDisplayed());
 	}
 #endif
 
