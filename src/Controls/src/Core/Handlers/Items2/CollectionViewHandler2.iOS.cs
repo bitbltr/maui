@@ -88,15 +88,11 @@ namespace Microsoft.Maui.Controls.Handlers.Items2
 		};
 	}
 
-	public partial class CollectionViewHandler2 : ItemsViewHandler2<ReorderableItemsView>, IScrollToEdgeHandler, IGroupHeaderScrollHandler
+	public partial class CollectionViewHandler2 : ItemsViewHandler2<ReorderableItemsView>, IScrollToEdgeHandler
 	{
 		// Reorderable
 		protected override ItemsViewController2<ReorderableItemsView> CreateController(ReorderableItemsView itemsView, UICollectionViewLayout layout)
 			 => new ReorderableItemsViewController2<ReorderableItemsView>(itemsView, layout);
-
-		bool IGroupHeaderScrollHandler.TryScrollToGroupHeader(int? groupIndex, object group, bool animate)
-			=> Controller is GroupableItemsViewController2<ReorderableItemsView> controller &&
-			 controller.TryScrollToGroupHeader(groupIndex, group, animate);
 
 		public static void MapCanReorderItems(CollectionViewHandler2 handler, ReorderableItemsView itemsView)
 		{
@@ -287,7 +283,6 @@ namespace Microsoft.Maui.Controls.Handlers.Items2
 
 		protected override void DisconnectHandler(UIView platformView)
 		{
-			(Controller as GroupableItemsViewController2<ReorderableItemsView>)?.CancelGroupHeaderScroll();
 			base.DisconnectHandler(platformView);
 			_layoutPropertyCache?.Clear();
 			_layoutPropertyCache = null;

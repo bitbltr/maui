@@ -47,7 +47,7 @@ namespace Microsoft.Maui.Controls.Handlers.Items
 			_pendingScrollAdjustment = null;
 		}
 
-		public void AnimateScrollToPosition(int index, ScrollToPosition scrollToPosition, Action<RecyclerView.SmoothScroller> starting = null)
+		public void AnimateScrollToPosition(int index, ScrollToPosition scrollToPosition)
 		{
 			// A newer request replaces an adjustment an earlier jump left for its layout.
 			_pendingScrollAdjustment = null;
@@ -57,7 +57,7 @@ namespace Microsoft.Maui.Controls.Handlers.Items
 				// MakeVisible matches the Android default of SnapAny, so we can just use the default
 				_recyclerView.SmoothScrollToPosition(index);
 			}
-			else if (_recyclerView.GetLayoutManager() is { } layoutManager)
+			else
 			{
 				// If we want a different ScrollToPosition, we need to create a SmoothScroller which can handle it
 				var smoothScroller = new PositionalSmoothScroller(_recyclerView.Context, scrollToPosition)
@@ -66,8 +66,7 @@ namespace Microsoft.Maui.Controls.Handlers.Items
 				};
 
 				// And kick off the scroll operation
-				starting?.Invoke(smoothScroller);
-				layoutManager.StartSmoothScroll(smoothScroller);
+				_recyclerView.GetLayoutManager()?.StartSmoothScroll(smoothScroller);
 			}
 		}
 
