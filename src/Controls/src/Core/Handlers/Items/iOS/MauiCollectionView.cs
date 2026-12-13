@@ -12,7 +12,6 @@ public class MauiCollectionView : UICollectionView, IUIViewLifeCycleEvents, IPla
 	bool _invalidateParentWhenMovedToWindow;
 	bool? _isSwipeEnabled;
 	bool? _isBounceEnabled;
-	internal bool IsLayingOutSubviews { get; private set; }
 
 	readonly WeakEventManager _movedToWindowEventManager = new();
 
@@ -262,16 +261,7 @@ public class MauiCollectionView : UICollectionView, IUIViewLifeCycleEvents, IPla
 	// default (true) after UIKit reconfigures the embedded scroller.
 	public override void LayoutSubviews()
 	{
-		var wasLayingOutSubviews = IsLayingOutSubviews;
-		IsLayingOutSubviews = true;
-		try
-		{
-			base.LayoutSubviews();
-		}
-		finally
-		{
-			IsLayingOutSubviews = wasLayingOutSubviews;
-		}
+		base.LayoutSubviews();
 
 		if (_isSwipeEnabled.HasValue)
 		{
