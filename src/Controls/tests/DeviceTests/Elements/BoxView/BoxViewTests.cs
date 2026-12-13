@@ -1,4 +1,5 @@
-﻿using System.ComponentModel;
+﻿using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Threading.Tasks;
 using Microsoft.Maui.Controls;
@@ -10,7 +11,13 @@ using Xunit;
 
 namespace Microsoft.Maui.DeviceTests
 {
+	[CollectionDefinition(nameof(BoxViewTests), DisableParallelization = true)]
+	public sealed class BoxViewTestsCollection
+	{
+	}
+
 	[Category(TestCategory.BoxView)]
+	[Collection(nameof(BoxViewTests))]
 	public partial class BoxViewTests : ControlsHandlerTestBase
 	{
 		[Theory(DisplayName = "BoxView Initializes Correctly")]
@@ -60,6 +67,47 @@ namespace Microsoft.Maui.DeviceTests
 			var expected = (boxView.Background as SolidColorBrush)?.Color;
 
 			await ValidateHasColor(boxView, expected, typeof(BoxViewHandler));
+		}
+
+		[Fact]
+		public async Task TranslucentColorOrFillUsesBackgroundLayeringOnlyWithLegacySwitch()
+		{
+			var translucentRed = Color.FromRgba(255, 0, 0, 128);
+			var pink = Color.FromRgb(255, 127, 127);
+			await ValidateLayering(new BoxView { Color = translucentRed }, pink);
+			await ValidateLayering(new BoxView { Fill = new SolidColorBrush(translucentRed) }, pink);
+
+			const string switchName = "Microsoft.Maui.Controls.BoxView.UseLegacyBackgroundLayering";
+			AppContext.TryGetSwitch(switchName, out var previousValue);
+
+			try
+			{
+				AppContext.SetSwitch(switchName, true);
+				var darkRed = Color.FromRgb(128, 0, 0);
+				await ValidateLayering(new BoxView { Color = translucentRed }, darkRed);
+				await ValidateLayering(new BoxView { Fill = new SolidColorBrush(translucentRed) }, darkRed);
+			}
+			finally
+			{
+				AppContext.SetSwitch(switchName, previousValue);
+			}
+
+			async Task ValidateLayering(BoxView boxView, Color expectedColor)
+			{
+				boxView.BackgroundColor = Colors.Black;
+				var grid = new Grid
+				{
+					BackgroundColor = Colors.White,
+					HeightRequest = 100,
+					WidthRequest = 100,
+					Children = { boxView }
+				};
+
+				await CreateHandlerAsync<BoxViewHandler>(boxView);
+
+				// Capture the opaque parent and allow for rounding in the native alpha blend.
+				await ValidateHasColor(grid, expectedColor, typeof(LayoutHandler), tolerance: 0.02);
+			}
 		}
 
 		[Fact]
