@@ -9,15 +9,18 @@ import android.graphics.Color;
 import android.graphics.Bitmap;
 import android.graphics.drawable.Drawable;
 import android.graphics.Canvas;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Shader;
 
 
 import android.view.View;
 import android.view.ViewParent;
+import android.view.ViewTreeObserver;
 
 import androidx.annotation.NonNull;
 
@@ -40,6 +43,18 @@ public abstract class PlatformWrapperView extends PlatformContentViewGroup {
 
     private final BitmapPool bitmapPool;
     private final Rect viewBounds;
+    private RectF shadowClipBounds;
+    private Rect shadowCaptureBounds;
+    private boolean hasShadowCaptureBounds;
+    private Rect visibleShadowBounds;
+    private Rect lastCaptureBounds;
+    private Rect hardwareShadowExtent;
+    private Rect hardwareCaptureBounds;
+    private Rect lastHardwareCaptureBounds;
+    private RectF transformedShadowBounds;
+    private Matrix shadowTransform;
+    private Matrix inverseShadowTransform;
+    private ViewTreeObserver.OnPreDrawListener shadowViewportListener;
 
     private Paint shadowPaint;
     private Bitmap shadowBitmap;
@@ -101,6 +116,7 @@ public abstract class PlatformWrapperView extends PlatformContentViewGroup {
     private void onShadowStyleChanged() {
         this.hasShadow = (this.shadowStyle.getPaintType() != PlatformPaintType.NONE);
         if (!this.hasShadow) {
+            stopTrackingShadowViewport();
             this.shadowPaint = null;
             this.shadowCanvas = null;
             if (this.shadowBitmap != null) {
@@ -126,6 +142,7 @@ public abstract class PlatformWrapperView extends PlatformContentViewGroup {
 
     @Override
     protected void onDetachedFromWindow() {
+        stopTrackingShadowViewport();
         super.onDetachedFromWindow();
         this.shadowInvalidated = true;
         if (this.shadowBitmap != null) {
@@ -165,6 +182,20 @@ public abstract class PlatformWrapperView extends PlatformContentViewGroup {
         // animates. Deeper descendants redraw through their own RenderNodes; invalidating the
         // wrapper for them makes scrolling content redraw the entire shadowed container.
         return this.hasShadow && child == target;
+    }
+
+    protected final void setShadowCaptureBounds(int left, int top, int right, int bottom) {
+        if (this.shadowCaptureBounds == null) {
+            this.shadowCaptureBounds = new Rect();
+        }
+        this.shadowCaptureBounds.set(left, top, right, bottom);
+        this.hasShadowCaptureBounds = true;
+        this.shadowInvalidated = true;
+    }
+
+    protected final void clearShadowCaptureBounds() {
+        this.shadowInvalidated |= this.hasShadowCaptureBounds;
+        this.hasShadowCaptureBounds = false;
     }
 
     // API 25 and below: invalidateChildInParent() is the legacy path called when a
@@ -220,6 +251,7 @@ public abstract class PlatformWrapperView extends PlatformContentViewGroup {
             Drawable background = child.getBackground();
             // See if we can quickly draw shadow through Canvas API thanks to the fact we have a solid content
             if (background != null && background instanceof PlatformShadowDrawable && ((PlatformShadowDrawable)background).canDrawShadow()) {
+                stopTrackingShadowViewport();
                 // Layout has already happened on the child view, but not on its drawable, so we need to set the bounds manually
                 int left = child.getLeft();
                 int top = child.getTop();
@@ -232,7 +264,9 @@ public abstract class PlatformWrapperView extends PlatformContentViewGroup {
             }
 
             // Otherwise, draw shadow through dispatchDraw / bitmap generation / .. (very expensive)
-            drawShadowViaDispatchDraw(canvas, viewWidth, viewHeight);
+            drawShadowViaDispatchDraw(canvas, viewWidth, viewHeight, child);
+        } else {
+            stopTrackingShadowViewport();
         }
     }
 
@@ -252,15 +286,107 @@ public abstract class PlatformWrapperView extends PlatformContentViewGroup {
         canvas.restore();
     }
 
-    private void drawShadowViaDispatchDraw(@NonNull Canvas canvas, int viewWidth, int viewHeight) {
-        if (this.shadowInvalidated) {
-            this.shadowInvalidated = false;
-
+    private void drawShadowViaDispatchDraw(@NonNull Canvas canvas, int viewWidth, int viewHeight, @NonNull View child) {
+        // Use the laid-out child bounds, including any mirrored overflow, without resizing the wrapper.
+        int captureLeft = Math.min(0, child.getLeft());
+        int captureTop = Math.min(0, child.getTop());
+        int captureRight = Math.max(viewWidth, child.getRight());
+        int captureBottom = Math.max(viewHeight, child.getBottom());
+        boolean overflowing = child.getLeft() < 0 || child.getTop() < 0 ||
+                child.getRight() > getWidth() || child.getBottom() > getHeight();
+        if (this.shadowInvalidated || overflowing || this.shadowViewportListener != null) {
+            if (this.hasShadowCaptureBounds) {
+                captureLeft = this.shadowCaptureBounds.left;
+                captureTop = this.shadowCaptureBounds.top;
+                captureRight = this.shadowCaptureBounds.right;
+                captureBottom = this.shadowCaptureBounds.bottom;
+            }
+            Path clipPath = this.hasClip ? getClipPath(normalizeForPool(viewWidth), normalizeForPool(viewHeight)) : null;
+            if (clipPath != null && !clipPath.isInverseFillType()) {
+                if (this.shadowClipBounds == null) {
+                    this.shadowClipBounds = new RectF();
+                }
+                clipPath.computeBounds(this.shadowClipBounds, true);
+                captureLeft = Math.max(captureLeft, (int)Math.floor(this.shadowClipBounds.left));
+                captureTop = Math.max(captureTop, (int)Math.floor(this.shadowClipBounds.top));
+                captureRight = Math.min(captureRight, (int)Math.ceil(this.shadowClipBounds.right));
+                captureBottom = Math.min(captureBottom, (int)Math.ceil(this.shadowClipBounds.bottom));
+            }
             int radiusSafeSpace = getRadiusSafeSpace();
-            int bitmapWidth = normalizeForPool(viewWidth + radiusSafeSpace);
-            int bitmapHeight = normalizeForPool(viewHeight + radiusSafeSpace);
-            int drawOriginX = (bitmapWidth - viewWidth) / 2;
-            int drawOriginY = (bitmapHeight - viewHeight) / 2;
+            if (overflowing && captureRight > captureLeft && captureBottom > captureTop) {
+                if (this.visibleShadowBounds == null) {
+                    this.visibleShadowBounds = new Rect();
+                    this.lastCaptureBounds = new Rect();
+                }
+                // Map the visible output back to the alpha mask, with a halo for blur and filtering.
+                double halo = (double)radiusSafeSpace + 1;
+                boolean hardware = canvas.isHardwareAccelerated();
+                if (hardware) {
+                    if (this.hardwareShadowExtent == null) {
+                        this.hardwareShadowExtent = new Rect();
+                        this.hardwareCaptureBounds = new Rect();
+                        this.lastHardwareCaptureBounds = new Rect();
+                        this.transformedShadowBounds = new RectF();
+                        this.shadowTransform = new Matrix();
+                        this.inverseShadowTransform = new Matrix();
+                    }
+                    this.hardwareCaptureBounds.set(captureLeft, captureTop, captureRight, captureBottom);
+                    this.hardwareShadowExtent.set(
+                            (int)Math.floor(captureLeft + (double)this.offsetX - halo),
+                            (int)Math.floor(captureTop + (double)this.offsetY - halo),
+                            (int)Math.ceil(captureRight + (double)this.offsetX + halo),
+                            (int)Math.ceil(captureBottom + (double)this.offsetY + halo));
+                    getHardwareShadowViewport(this.visibleShadowBounds);
+                } else {
+                    canvas.getClipBounds(this.visibleShadowBounds);
+                }
+                int left = captureLeft;
+                int top = captureTop;
+                int right = captureRight;
+                int bottom = captureBottom;
+                limitCaptureToVisibleShadow(this.visibleShadowBounds, left, top, right, bottom, halo);
+                captureLeft = this.visibleShadowBounds.left;
+                captureTop = this.visibleShadowBounds.top;
+                captureRight = this.visibleShadowBounds.right;
+                captureBottom = this.visibleShadowBounds.bottom;
+                if (hardware) {
+                    this.lastHardwareCaptureBounds.set(this.visibleShadowBounds);
+                    if (this.shadowViewportListener == null && isAttachedToWindow()) {
+                        this.shadowViewportListener = this::onShadowPreDraw;
+                        getViewTreeObserver().addOnPreDrawListener(this.shadowViewportListener);
+                    }
+                }
+            } else {
+                stopTrackingShadowViewport();
+            }
+
+            if (this.lastCaptureBounds != null) {
+                this.shadowInvalidated |= this.lastCaptureBounds.left != captureLeft || this.lastCaptureBounds.top != captureTop ||
+                        this.lastCaptureBounds.right != captureRight || this.lastCaptureBounds.bottom != captureBottom;
+                this.lastCaptureBounds.set(captureLeft, captureTop, captureRight, captureBottom);
+            }
+            if (!this.shadowInvalidated) {
+                if (this.shadowBitmap != null) {
+                    canvas.drawBitmap(this.shadowBitmap, this.shadowBitmapX, this.shadowBitmapY, null);
+                }
+                return;
+            }
+            this.shadowInvalidated = false;
+            if (captureRight <= captureLeft || captureBottom <= captureTop) {
+                if (this.shadowBitmap != null) {
+                    this.shadowCanvas.setBitmap(null);
+                    this.bitmapPool.put(this.shadowBitmap);
+                    this.shadowBitmap = null;
+                }
+                return;
+            }
+
+            int captureWidth = captureRight - captureLeft;
+            int captureHeight = captureBottom - captureTop;
+            int bitmapWidth = normalizeForPool(captureWidth + radiusSafeSpace);
+            int bitmapHeight = normalizeForPool(captureHeight + radiusSafeSpace);
+            int drawOriginX = (bitmapWidth - captureWidth) / 2;
+            int drawOriginY = (bitmapHeight - captureHeight) / 2;
 
             if (this.shadowBitmap != null) {
                 if (this.shadowBitmap.getWidth() == bitmapWidth && this.shadowBitmap.getHeight() == bitmapHeight) {
@@ -276,27 +402,109 @@ public abstract class PlatformWrapperView extends PlatformContentViewGroup {
             this.shadowCanvas.setBitmap(this.shadowBitmap);
 
             // Create the local copy of all content to draw bitmap as a bottom layer of natural canvas.
-            Bitmap extractAlpha = this.bitmapPool.get(normalizeForPool(viewWidth), normalizeForPool(viewHeight), Bitmap.Config.ALPHA_8);
+            Bitmap extractAlpha = this.bitmapPool.get(normalizeForPool(captureWidth), normalizeForPool(captureHeight), Bitmap.Config.ALPHA_8);
             Canvas alphaCanvas = new Canvas(extractAlpha);
-            super.dispatchDraw(alphaCanvas);
+            alphaCanvas.translate(-captureLeft, -captureTop);
+            if (this.hasShadowCaptureBounds || overflowing) {
+                alphaCanvas.clipRect(captureLeft, captureTop, captureRight, captureBottom);
+            }
+            if (clipPath != null) {
+                alphaCanvas.clipPath(clipPath);
+            }
+            viewGroupDispatchDraw(alphaCanvas);
 
-            // Apply shadow style
-            this.shadowStyle.applyStyle(this.shadowPaint, bitmapWidth, bitmapHeight, null);
+            // Keep gradient coordinates relative to the original shadow, not the expanded mask.
+            int styleWidth = normalizeForPool(viewWidth + radiusSafeSpace);
+            int styleHeight = normalizeForPool(viewHeight + radiusSafeSpace);
+            int styleOriginX = (styleWidth - viewWidth) / 2;
+            int styleOriginY = (styleHeight - viewHeight) / 2;
+            this.shadowStyle.applyStyle(this.shadowPaint, styleWidth, styleHeight, null);
 
             // Why don't we simply draw the alpha bitmap directly on the view canvas?
             // Reason: setMaskFilter (used by shadowPaint) is *not* supported in hardware accelerated mode
             // https://developer.android.com/develop/ui/views/graphics/hardware-accel
             // If we use `SOFTWARE` layer, than we fall into a view-clipped `Canvas` where we can't draw the outer shadow.
-            this.shadowCanvas.drawBitmap(extractAlpha, drawOriginX, drawOriginY, this.shadowPaint);
+            this.shadowCanvas.save();
+            this.shadowCanvas.translate(drawOriginX - styleOriginX - captureLeft, drawOriginY - styleOriginY - captureTop);
+            this.shadowCanvas.drawBitmap(extractAlpha, styleOriginX + captureLeft, styleOriginY + captureTop, this.shadowPaint);
+            this.shadowCanvas.restore();
 
             this.bitmapPool.put(extractAlpha);
 
-            this.shadowBitmapX = this.offsetX - drawOriginX;
-            this.shadowBitmapY = this.offsetY - drawOriginY;
+            this.shadowBitmapX = this.offsetX + captureLeft - drawOriginX;
+            this.shadowBitmapY = this.offsetY + captureTop - drawOriginY;
         }
-    
-        // Draw shadow rectangle
-        canvas.drawBitmap(this.shadowBitmap, this.shadowBitmapX, this.shadowBitmapY, null);
+
+        if (this.shadowBitmap != null) {
+            canvas.drawBitmap(this.shadowBitmap, this.shadowBitmapX, this.shadowBitmapY, null);
+        }
+    }
+
+    private void getHardwareShadowViewport(@NonNull Rect bounds) {
+        // A recording canvas reports the wrapper's bounds, not the ancestor clip of its RenderNode.
+        bounds.set(this.hardwareShadowExtent);
+        ViewParent parent = getParent();
+        if (parent == null) {
+            return;
+        }
+        if (!parent.getChildVisibleRect(this, bounds, null)) {
+            bounds.setEmpty();
+            return;
+        }
+        this.shadowTransform.reset();
+        transformToRoot(this, this.shadowTransform);
+        if (!this.shadowTransform.invert(this.inverseShadowTransform)) {
+            bounds.setEmpty();
+            return;
+        }
+        this.transformedShadowBounds.set(bounds);
+        this.inverseShadowTransform.mapRect(this.transformedShadowBounds);
+        this.transformedShadowBounds.roundOut(bounds);
+    }
+
+    private static void transformToRoot(@NonNull View view, @NonNull Matrix matrix) {
+        if (view.getParent() instanceof View) {
+            View parent = (View)view.getParent();
+            transformToRoot(parent, matrix);
+            matrix.preTranslate(-parent.getScrollX(), -parent.getScrollY());
+        }
+        matrix.preTranslate(view.getLeft(), view.getTop());
+        matrix.preConcat(view.getMatrix());
+    }
+
+    private boolean onShadowPreDraw() {
+        if (this.shadowInvalidated) {
+            return true;
+        }
+        // Moving or clipping an ancestor need not re-record this RenderNode.
+        getHardwareShadowViewport(this.visibleShadowBounds);
+        Rect source = this.hardwareCaptureBounds;
+        limitCaptureToVisibleShadow(this.visibleShadowBounds, source.left, source.top, source.right, source.bottom,
+                (double)getRadiusSafeSpace() + 1);
+        if (!this.visibleShadowBounds.equals(this.lastHardwareCaptureBounds)) {
+            invalidate();
+        }
+        return true;
+    }
+
+    private void limitCaptureToVisibleShadow(@NonNull Rect bounds, int left, int top, int right, int bottom, double halo) {
+        if (bounds.isEmpty()) {
+            return;
+        }
+        bounds.set(Math.max(left, (int)Math.floor(bounds.left - (double)this.offsetX - halo)),
+                Math.max(top, (int)Math.floor(bounds.top - (double)this.offsetY - halo)),
+                Math.min(right, (int)Math.ceil(bounds.right - (double)this.offsetX + halo)),
+                Math.min(bottom, (int)Math.ceil(bounds.bottom - (double)this.offsetY + halo)));
+        if (bounds.isEmpty()) {
+            bounds.setEmpty();
+        }
+    }
+
+    private void stopTrackingShadowViewport() {
+        if (this.shadowViewportListener != null) {
+            getViewTreeObserver().removeOnPreDrawListener(this.shadowViewportListener);
+            this.shadowViewportListener = null;
+        }
     }
 
     private int getRadiusSafeSpace() {
