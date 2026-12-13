@@ -102,7 +102,7 @@ parameters:
   default: true
 - name: helixQueue
   type: string
-  default: osx.26.arm64.open
+  default: osx.27.arm64.open
 # Set to false with runOnHelix for a Helix-only run.
 - name: runDirectDeviceTests
   type: boolean
