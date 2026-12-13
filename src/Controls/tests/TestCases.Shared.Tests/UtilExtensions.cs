@@ -76,9 +76,7 @@ namespace Microsoft.Maui.TestCases.Tests
 		/// </summary>
 		public static void IgnoreOnAndroidShellRenderer(this UITestContextBase testBase, string reason)
 		{
-			if (testBase.Device == TestDevice.Android && string.Equals(
-				Environment.GetEnvironmentVariable("TEST_CONFIGURATION_ARGS"),
-				"ShellRenderer", StringComparison.OrdinalIgnoreCase))
+			if (testBase.IsAndroidShellRenderer())
 			{
 				Assert.Ignore(reason);
 			}
@@ -89,13 +87,16 @@ namespace Microsoft.Maui.TestCases.Tests
 		/// </summary>
 		public static void IgnoreOnAndroidShellHandler(this UITestContextBase testBase, string reason)
 		{
-			if (testBase.Device == TestDevice.Android && !string.Equals(
-				Environment.GetEnvironmentVariable("TEST_CONFIGURATION_ARGS"),
-				"ShellRenderer", StringComparison.OrdinalIgnoreCase))
+			if (testBase.Device == TestDevice.Android && !testBase.IsAndroidShellRenderer())
 			{
 				Assert.Ignore(reason);
 			}
 		}
+
+		internal static bool IsAndroidShellRenderer(this UITestContextBase testBase) =>
+			testBase.Device == TestDevice.Android && string.Equals(
+				Environment.GetEnvironmentVariable("TEST_CONFIGURATION_ARGS"),
+				"ShellRenderer", StringComparison.OrdinalIgnoreCase);
 
 		/// <summary>
 		/// Ignores the current test only when running in the Windows CollectionView1 configuration.
@@ -144,8 +145,7 @@ namespace Microsoft.Maui.TestCases.Tests
 
 		public static void NavigateToGallery(this IApp app, string page, string? pageReadyElement = null)
 		{
-			// For Catalyst app directly go the test page while opening.
-			if (app is not AppiumCatalystApp)
+			if (!app.Config.GetProperty<bool>("DirectLaunch"))
 			{
 				app.WaitForGoToTestButtonWithRecovery();
 				NavigateTo(app, page, pageReadyElement);
