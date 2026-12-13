@@ -35,26 +35,53 @@ public class ButtonFeatureTests : _GalleryUITest
 		Assert.That(App.FindElement("ButtonControl").GetText(), Is.EqualTo("Command Executed with Parameter"));
 	}
 
-#if TEST_FAILS_ON_IOS && TEST_FAILS_ON_CATALYST //CharacterSpacingEntry property not working on iOS and Catalyst, Issue: https://github.com/dotnet/maui/issues/21488
 	[Test, Order(2)]
 	public void VerifyButton_CharacterSpacingAndText()
 	{
 		App.WaitForElement("Options");
 		App.Tap("Options");
+		// The existing Android and Windows baselines include the ordered fixture's state.
+		bool restoreState = Device is TestDevice.iOS or TestDevice.Mac;
+		var originalSpacing = restoreState
+			? App.WaitForElement("CharacterSpacingEntry").GetText()
+				?? throw new AssertionException("Could not read the original Button character spacing.")
+			: null;
+		var originalText = restoreState ? App.WaitForElement("TextEntry").GetText() : null;
+		try
+		{
+			ApplyCharacterSpacingAndText("5", "Button CharacterSpacing");
+			App.WaitForElement("ClickedEventLabel");
+			App.Tap("ClickedEventLabel");
+			VerifyScreenshot(tolerance: 0.5, retryTimeout: TimeSpan.FromSeconds(2));
+		}
+		finally
+		{
+			if (restoreState)
+			{
+				if (!App.FindElements("Apply").Any(element => element.IsDisplayed()))
+				{
+					App.WaitForElement("Options");
+					App.Tap("Options");
+				}
+				ApplyCharacterSpacingAndText(originalSpacing, originalText);
+			}
+		}
+	}
+
+	void ApplyCharacterSpacingAndText(string? spacing, string? text)
+	{
 		App.WaitForElement("CharacterSpacingEntry");
 		App.ClearText("CharacterSpacingEntry");
-		App.EnterText("CharacterSpacingEntry", "5");
+		if (!string.IsNullOrEmpty(spacing))
+			App.EnterText("CharacterSpacingEntry", spacing);
 		App.WaitForElement("TextEntry");
 		App.ClearText("TextEntry");
-		App.EnterText("TextEntry", "Button CharacterSpacing");
+		if (!string.IsNullOrEmpty(text))
+			App.EnterText("TextEntry", text);
 		App.WaitForElement("Apply");
 		App.Tap("Apply");
 		App.WaitForElementTillPageNavigationSettled("ButtonControl");
-		App.WaitForElement("ClickedEventLabel");
-		App.Tap("ClickedEventLabel");
-		VerifyScreenshot(tolerance: 0.5, retryTimeout: TimeSpan.FromSeconds(2));
 	}
-#endif
 
 	[Test, Order(3)]
 	public void VerifyButton_BorderWidthAndLineBreakMode()
