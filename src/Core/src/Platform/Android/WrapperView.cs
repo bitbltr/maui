@@ -25,7 +25,6 @@ namespace Microsoft.Maui.Platform
 		bool _invalidateClip;
 
 		AView _borderView;
-		ContentViewGroup _wrappedBorder;
 
 		public bool InputTransparent { get; set; }
 
@@ -43,12 +42,27 @@ namespace Microsoft.Maui.Platform
 			if (ChildCount == 0 || GetChildAt(0) is not AView child)
 				return;
 
-			var widthMeasureSpec = MeasureSpecMode.Exactly.MakeMeasureSpec(right - left);
-			var heightMeasureSpec = MeasureSpecMode.Exactly.MakeMeasureSpec(bottom - top);
+			var childLeft = 0;
+			var childTop = 0;
+			var childWidth = right - left;
+			var childHeight = bottom - top;
+			if (child is MauiShapeView { RenderingBounds: { } renderingBounds } shapeView)
+			{
+				var density = Context.GetDisplayDensity();
+				childLeft = (int)Math.Floor(renderingBounds.Left * density);
+				childTop = (int)Math.Floor(renderingBounds.Top * density);
+				childWidth = (int)Math.Ceiling(renderingBounds.Right * density) - childLeft;
+				childHeight = (int)Math.Ceiling(renderingBounds.Bottom * density) - childTop;
+				if (shapeView.ShouldMirrorDrawing && shapeView.LayoutDirection == global::Android.Views.LayoutDirection.Rtl)
+					childLeft = right - left - childLeft - childWidth;
+			}
+
+			var widthMeasureSpec = MeasureSpecMode.Exactly.MakeMeasureSpec(childWidth);
+			var heightMeasureSpec = MeasureSpecMode.Exactly.MakeMeasureSpec(childHeight);
 
 			child.Measure(widthMeasureSpec, heightMeasureSpec);
-			child.Layout(0, 0, child.MeasuredWidth, child.MeasuredHeight);
-			_borderView?.Layout(0, 0, child.MeasuredWidth, child.MeasuredHeight);
+			child.Layout(childLeft, childTop, childLeft + child.MeasuredWidth, childTop + child.MeasuredHeight);
+			_borderView?.Layout(0, 0, right - left, bottom - top);
 		}
 
 		public override bool DispatchTouchEvent(MotionEvent e)
@@ -174,9 +188,6 @@ namespace Microsoft.Maui.Platform
 			containerView ??= new WrapperView(context);
 			setWrapperView.Invoke(containerView);
 
-			if (containerView is WrapperView wrapper && platformView is ContentViewGroup { CrossPlatformLayout: IBorderView } border)
-				wrapper._wrappedBorder = border;
-
 			// Transfer any existing transforms from the inner view to the wrapper
 			// This handles the case where transforms were set before Shadow was added
 			TransferTransformsPropertyValues(platformView, containerView, resetSource: true);
@@ -212,23 +223,11 @@ namespace Microsoft.Maui.Platform
 
 			void CleanupContainerView(AView containerView, Action clearWrapperView)
 			{
-				if (containerView is WrapperView wrapper)
-				{
-					wrapper._wrappedBorder?.SetTranslucentWrapper(false);
-					wrapper._wrappedBorder = null;
-				}
-
 				if (containerView is ViewGroup vg)
 					vg.RemoveAllViews();
 
 				clearWrapperView.Invoke();
 			}
-		}
-
-		internal void UpdateBorderOpacityLayer(float opacity)
-		{
-			// Group the Border's fill and stroke without clipping the wrapper's overflowing shadow.
-			_wrappedBorder?.SetTranslucentWrapper(opacity > 0 && opacity < 1);
 		}
 
 		internal void ScheduleInvalidate()
