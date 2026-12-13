@@ -57,13 +57,18 @@ namespace Microsoft.Maui.Controls.Handlers.Items
 		protected override void DisconnectHandler(ListViewBase platformView)
 		{
 			VirtualView.ScrollToRequested -= ScrollToRequested;
-			CleanUpCollectionViewSource(platformView);
+			CleanUpCollectionViewSource(platformView, disconnecting: true);
 			_formsEmptyView?.Handler?.DisconnectHandler();
 			base.DisconnectHandler(platformView);
 		}
 
 		public static void MapItemsSource(ItemsViewHandler<TItemsView> handler, ItemsView itemsView)
 		{
+			if (itemsView is CollectionView && handler.PlatformView is { } platformView)
+			{
+				ItemContentControl.ClearEstimatedItemSize(platformView);
+			}
+
 			handler.UpdateItemsSource();
 		}
 
@@ -79,6 +84,11 @@ namespace Microsoft.Maui.Controls.Handlers.Items
 
 		public static void MapItemTemplate(ItemsViewHandler<TItemsView> handler, ItemsView itemsView)
 		{
+			if (itemsView is CollectionView && handler.PlatformView is { } platformView)
+			{
+				ItemContentControl.ClearEstimatedItemSize(platformView);
+			}
+
 			handler.UpdateItemTemplate();
 		}
 
@@ -214,10 +224,10 @@ namespace Microsoft.Maui.Controls.Handlers.Items
 
 		protected virtual void CleanUpCollectionViewSource()
 		{
-			CleanUpCollectionViewSource(ListViewBase);
+			CleanUpCollectionViewSource(ListViewBase, disconnecting: false);
 		}
 
-		private void CleanUpCollectionViewSource(ListViewBase platformView)
+		private void CleanUpCollectionViewSource(ListViewBase platformView, bool disconnecting)
 		{
 			if (CollectionViewSource is not null)
 			{
@@ -235,11 +245,16 @@ namespace Microsoft.Maui.Controls.Handlers.Items
 				CollectionViewSource = null;
 			}
 
-			// Remove all children inside the ItemsSource
+			// Header and footer templates belong to the ListViewBase, not to the ItemsSource.
 			if (VirtualView is not null)
 			{
 				foreach (var item in platformView.GetChildren<ItemContentControl>())
 				{
+					if (!disconnecting && item.IsHeaderOrFooter)
+					{
+						continue;
+					}
+
 					var element = item.GetVisualElement();
 
 					if (element is not null)
@@ -567,15 +582,21 @@ namespace Microsoft.Maui.Controls.Handlers.Items
 
 			itemsViewScrolledEventArgs = ComputeVisibleIndexes(itemsViewScrolledEventArgs, layoutOrientaton, advancing);
 
-			Element.SendScrolled(itemsViewScrolledEventArgs);
+			var itemsView = Element;
+			SendScrolled(itemsView, itemsViewScrolledEventArgs);
+			if (!ReferenceEquals(((IElementHandler)this).VirtualView, itemsView))
+				return;
 
-			var remainingItemsThreshold = Element.RemainingItemsThreshold;
-			if (remainingItemsThreshold > -1 &&
+			var remainingItemsThreshold = itemsView.RemainingItemsThreshold;
+			if (remainingItemsThreshold > -1 && CollectionViewSource is not null &&
 				ItemCount - 1 - itemsViewScrolledEventArgs.LastVisibleItemIndex <= remainingItemsThreshold)
 			{
-				Element.SendRemainingItemsThresholdReached();
+				itemsView.SendRemainingItemsThresholdReached();
 			}
 		}
+
+		private protected virtual void SendScrolled(TItemsView itemsView, ItemsViewScrolledEventArgs args) =>
+			itemsView.SendScrolled(args);
 
 		protected virtual ItemsViewScrolledEventArgs ComputeVisibleIndexes(ItemsViewScrolledEventArgs args, ItemsLayoutOrientation orientation, bool advancing)
 		{
@@ -683,7 +704,7 @@ namespace Microsoft.Maui.Controls.Handlers.Items
 			}
 		}
 
-		object FindBoundItem(ScrollToRequestEventArgs args)
+		private protected object FindBoundItem(ScrollToRequestEventArgs args)
 		{
 			if (args.Mode == ScrollToMode.Position)
 			{
